@@ -7,8 +7,11 @@ import 'package:logging/logging.dart';
 import 'package:signalr_netcore/errors.dart';
 import 'package:signalr_netcore/http_connection.dart';
 import 'package:signalr_netcore/http_connection_options.dart';
+import 'package:signalr_netcore/hub_connection.dart';
+import 'package:signalr_netcore/iconnection.dart';
 import 'package:signalr_netcore/ihub_protocol.dart';
 import 'package:signalr_netcore/itransport.dart';
+import 'package:signalr_netcore/json_hub_protocol.dart';
 import 'package:signalr_netcore/log_redaction.dart';
 import 'package:signalr_netcore/long_polling_transport.dart';
 import 'package:signalr_netcore/server_sent_events_transport.dart';
@@ -128,10 +131,9 @@ void main() {
           "Authorization: $redactedMarker");
     });
 
-    test('authorization credential stops before a sibling key with equals sign',
-        () {
+    test('authorization value runs past a comma to the end of the line', () {
       expect(redactSecrets("Authorization: Bearer abc123, Accept=1"),
-          "Authorization: $redactedMarker, Accept=1");
+          "Authorization: $redactedMarker");
     });
 
     test('authorization credential does not continue into the next line', () {
@@ -147,9 +149,22 @@ void main() {
       expect(redactSecrets("Bearer v1.2 is old"), "Bearer v1.2 is old");
     });
 
-    test('authorization word followed by plain text is unchanged', () {
+    test('authorization word without a separator is unchanged', () {
+      expect(redactSecrets("Authorization failed for this call"),
+          "Authorization failed for this call");
+      expect(redactSecrets("Authorization header missing"),
+          "Authorization header missing");
+    });
+
+    test('plain text after "Authorization:" is replaced as well', () {
+      // No scheme list: whatever follows the separator counts as the value.
       expect(redactSecrets("Authorization: required for this call"),
-          "Authorization: required for this call");
+          "Authorization: $redactedMarker");
+    });
+
+    test('authorization without a value is unchanged', () {
+      expect(redactSecrets("Authorization:\nnext line"),
+          "Authorization:\nnext line");
     });
 
     test('access_token value with a percent escape is replaced completely', () {
@@ -231,25 +246,16 @@ void main() {
           "http://h/?my_access_token=visible");
     });
 
-    test('negotiate authorization credential is replaced completely', () {
-      expect(redactSecrets("Authorization: Negotiate YIIabc123def"),
-          "Authorization: $redactedMarker");
-    });
-
-    test('ntlm authorization credential is replaced completely', () {
-      expect(redactSecrets("Authorization: NTLM TlRMTVNTUAABAAAA"),
-          "Authorization: $redactedMarker");
-    });
-
-    test('digest authorization with parameters is replaced completely', () {
-      final result = redactSecrets(
-          'Authorization: Digest username="user", realm="r", response="abcdef"');
-      expect(result, "Authorization: $redactedMarker");
-    });
-
-    test('raw authorization value without scheme is replaced', () {
-      expect(redactSecrets("Authorization: rawsecretvalue"),
-          "Authorization: $redactedMarker");
+    test('authorization value of any scheme is replaced to the end of the line',
+        () {
+      for (final value in [
+        "Negotiate YIIabc123def",
+        'Digest username="user", realm="r", response="abcdef"',
+        "rawsecretvalue",
+      ]) {
+        expect(redactSecrets("Authorization: $value\nnext line visible"),
+            "Authorization: $redactedMarker\nnext line visible");
+      }
     });
 
     test('bearer credential with a comma is replaced completely', () {
@@ -257,10 +263,53 @@ void main() {
           "Authorization: $redactedMarker");
     });
 
-    test('authorization in a printed header map keeps the sibling headers', () {
+    test('authorization in a printed map takes the rest of the map with it',
+        () {
+      // A comma does not end the value, so no part of a credential with a
+      // comma stays visible. A sibling after it in the same braces goes too.
       final result = redactSecrets(
-          "{Authorization: Bearer SECRET.with,comma, X-Test: visible}");
-      expect(result, "{Authorization: $redactedMarker, X-Test: visible}");
+          "{Authorization: Bearer SECRET.with,comma, X-Test: visible} end");
+      expect(result, "{Authorization: $redactedMarker} end");
+    });
+
+    test('sibling headers in their own braces, lines or quotes are kept', () {
+      expect(
+          redactSecrets(
+              "{ Authorization: Bearer $token }, { X-Test: visible }"),
+          "{ Authorization: $redactedMarker }, { X-Test: visible }");
+      expect(redactSecrets("Authorization: Bearer $token\r\nX-Test: visible"),
+          "Authorization: $redactedMarker\r\nX-Test: visible");
+      expect(redactSecrets('{"Authorization":"Bearer a,b","X-Test":"visible"}'),
+          '{"Authorization":"$redactedMarker","X-Test":"visible"}');
+      expect(
+          redactSecrets(
+              "{'Authorization': 'Bearer $token', 'X-Test': 'visible'}"),
+          "{'Authorization': '$redactedMarker', 'X-Test': 'visible'}");
+    });
+
+    test('authorization value with an opening quote but no closing quote', () {
+      expect(redactSecrets('"Authorization": "Bearer $token'),
+          '"Authorization": $redactedMarker');
+    });
+
+    test('two quoted authorization values next to each other are replaced', () {
+      expect(redactSecrets('Authorization: "a-$token"Authorization: "b"'),
+          'Authorization: "$redactedMarker"Authorization: "$redactedMarker"');
+    });
+
+    test('authorization in a longer header name is unchanged', () {
+      expect(redactSecrets("X-Authorization-Mode: visible"),
+          "X-Authorization-Mode: visible");
+    });
+
+    test('two access_token values in one text are both replaced', () {
+      expect(redactSecrets("a?access_token=one1&x=1 b?access_token=two2&y=2"),
+          "a?access_token=$redactedMarker&x=1 b?access_token=$redactedMarker&y=2");
+    });
+
+    test('access_token at the start of a line is replaced', () {
+      expect(redactSecrets("first\naccess_token=$token"),
+          "first\naccess_token=$redactedMarker");
     });
 
     test('bearer and basic words in ordinary text are unchanged', () {
@@ -272,6 +321,12 @@ void main() {
     test('text without secrets is unchanged', () {
       expect(redactSecrets("http://host/hub?id=abc"), "http://host/hub?id=abc");
       expect(redactSecrets(null), "null");
+    });
+
+    test('no pattern uses a lookbehind, which old Safari web views reject', () {
+      final source = File("lib/log_redaction.dart").readAsStringSync();
+      expect(source, contains("RegExp("));
+      expect(source, isNot(contains("(?<")));
     });
 
     test('authorization header value is replaced for any header name casing',
@@ -464,6 +519,133 @@ void main() {
       await start;
       expect(error.toString(), contains("errno = 32"));
       expect(error.toString(), isNot(contains(token)));
+    });
+  });
+
+  group('One redactor per connection -> ', () {
+    test('token a transport fetched itself is known to the connection',
+        () async {
+      var calls = 0;
+      final tokens = ["first-token-abcdef", "second-token-ghijkl"];
+      final connection = HttpConnection("http://example.test:5000/hub",
+          options: HttpConnectionOptions(
+              httpClient: FakeHttpClient(),
+              accessTokenFactory: () async => tokens[calls++ % 2]));
+      await connection.start(transferFormat: TransferFormat.Text);
+      await connection.stop();
+
+      // The negotiate request used the first value, the long polling
+      // transport fetched the second one into the same redactor.
+      expect(connection.secretRedactor.redact("a second-token-ghijkl b"),
+          "a $redactedMarker b");
+      expect(connection.secretRedactor.redact("a first-token-abcdef b"),
+          "a $redactedMarker b");
+    });
+
+    test('every token the factory hands out is known to the connection',
+        () async {
+      var calls = 0;
+      final connection = HttpConnection("http://example.test:5000/hub",
+          options: HttpConnectionOptions(
+              httpClient: FakeHttpClient(),
+              transport: HttpTransportType.LongPolling,
+              accessTokenFactory: () async =>
+                  "factory-token-${calls++}-abcdef"));
+      await connection.start(transferFormat: TransferFormat.Text);
+      // The send fetches a token of its own.
+      await connection.send("payload");
+      await connection.stop();
+
+      expect(calls, inInclusiveRange(3, SecretRedactor.maxSecrets));
+      for (var i = 0; i < calls; i++) {
+        expect(connection.secretRedactor.redact("a factory-token-$i-abcdef b"),
+            "a $redactedMarker b",
+            reason: "token $i");
+      }
+    });
+
+    test('hub connection hides a bare token from a failed negotiate', () async {
+      final capture = LogCapture();
+      final client = FakeHttpClient()
+        ..negotiateError = Exception("refused, credential $token");
+      final connection = HttpConnection("http://example.test:5000/hub",
+          options: HttpConnectionOptions(
+              httpClient: client,
+              logger: capture.logger,
+              accessTokenFactory: tokenFactory));
+      final hub = HubConnection(connection, capture.logger, JsonHubProtocol());
+      await expectLater(hub.start(), throwsA(anything));
+
+      // The exception of the HTTP client reaches the hub unchanged. Only the
+      // token value the connection remembered identifies the bare token.
+      final hubLines = capture.records
+          .where((r) => r.message.startsWith("HubConnection failed to start"));
+      expect(hubLines, isNotEmpty);
+      expect(hubLines.first.message, contains("refused, credential"));
+      capture.expectNoSecret();
+    });
+
+    test('hub connection on a connection without a redactor uses the patterns',
+        () async {
+      final capture = LogCapture();
+      final connection = _PlainConnection(Exception(
+          "refused, uri=http://example.test:5000/hub?access_token=$token"));
+      final hub = HubConnection(connection, capture.logger, JsonHubProtocol());
+      await expectLater(hub.start(), throwsA(anything));
+
+      expect(capture.text, contains("example.test:5000/hub?access_token="));
+      capture.expectNoSecret();
+    });
+  });
+
+  group('Log text is built only when the level is logged -> ', () {
+    test('long polling does not redact the poll lines when finest is off',
+        () async {
+      Future<int> run(Level level) async {
+        final logger = Logger.detached("lazy")..level = level;
+        final redactor = _CountingRedactor();
+        final transport = LongPollingTransport(
+            FakeHttpClient(), tokenFactory, logger, false,
+            redactor: redactor);
+        final closed = Completer<void>();
+        transport.onClose = ({Exception? error}) {
+          if (!closed.isCompleted) closed.complete();
+        };
+        await transport.connect(
+            "http://example.test:5000/hub?id=abc", TransferFormat.Text);
+        await closed.future.timeout(const Duration(seconds: 5));
+        await transport.stop();
+        return redactor.calls;
+      }
+
+      expect(await run(Level.INFO), 0);
+      // Two polls and the DELETE line.
+      expect(await run(Level.ALL), 3);
+    });
+
+    test('http send line is not built when finest is off', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        await request.drain();
+        request.response.statusCode = 200;
+        request.response.headers.contentType = ContentType.json;
+        await request.response.close();
+      });
+      addTearDown(() => server.close(force: true));
+
+      Future<int> run(Level level) async {
+        final logger = Logger.detached("lazy")..level = level;
+        final content = _CountingContent();
+        await WebSupportingHttpClient(logger).send(SignalRHttpRequest(
+            method: "GET",
+            url: "http://127.0.0.1:${server.port}/hub",
+            content: content));
+        return content.toStringCalls;
+      }
+
+      // A GET does not send the content, only the log line prints it.
+      expect(await run(Level.INFO), 0);
+      expect(await run(Level.ALL), 1);
     });
   });
 
@@ -788,4 +970,53 @@ class _FailingGetClient extends FakeHttpClient {
     body["accessToken"] = negotiateAccessToken;
     return SignalRHttpResponse(200, content: json.encode(body));
   }
+}
+
+/// Counts the calls of [redact].
+class _CountingRedactor extends SecretRedactor {
+  int calls = 0;
+
+  @override
+  String redact(Object? value) {
+    calls++;
+    return super.redact(value);
+  }
+}
+
+/// Request content that counts how often its text is built.
+class _CountingContent {
+  int toStringCalls = 0;
+
+  @override
+  String toString() {
+    toStringCalls++;
+    return "content";
+  }
+}
+
+/// A custom IConnection that does not share a redactor. Its start fails with
+/// the given error.
+class _PlainConnection implements IConnection {
+  final Exception startError;
+
+  _PlainConnection(this.startError);
+
+  @override
+  ConnectionFeatures? features = ConnectionFeatures(null);
+  @override
+  String? connectionId;
+  @override
+  String? baseUrl;
+  @override
+  OnReceive? onreceive;
+  @override
+  OnClose? onclose;
+
+  @override
+  Future<void> start({TransferFormat? transferFormat}) =>
+      Future.error(startError);
+  @override
+  Future<void> send(Object? data) async {}
+  @override
+  Future<void>? stop({Exception? error}) async {}
 }

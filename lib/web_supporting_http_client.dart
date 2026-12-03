@@ -69,7 +69,8 @@ class WebSupportingHttpClient extends SignalRHttpClient {
 
       headers.addMessageHeaders(request.headers);
 
-      _logger?.finest(
+      // Every request: build and redact the text only when finest is logged.
+      _logger?.finest(() =>
           "HTTP send: url '${redactSecrets(request.url)}', method: '${request.method}' content: '${request.content}' headers: '${redactHeaders(headers)}'");
 
       final httpRespFuture = await Future.any(

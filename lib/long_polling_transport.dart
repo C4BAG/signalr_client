@@ -15,7 +15,7 @@ class LongPollingTransport implements ITransport {
   final SignalRHttpClient _httpClient;
   final AccessTokenFactory? _accessTokenFactory;
   final Logger? _logger;
-  final SecretRedactor _redactor = SecretRedactor();
+  final SecretRedactor _redactor;
   final bool _logMessageContent;
   final AbortController _pollAbort;
 
@@ -34,14 +34,19 @@ class LongPollingTransport implements ITransport {
 
   // Methods
 
+  /// [redactor] hides token values in the log output and error text. Pass
+  /// the one of the connection to share its known token values; by default the
+  /// transport has its own.
   LongPollingTransport(
       SignalRHttpClient httpClient,
       AccessTokenFactory? accessTokenFactory,
       Logger? logger,
-      bool logMessageContent)
+      bool logMessageContent,
+      {SecretRedactor? redactor})
       : _httpClient = httpClient,
         _accessTokenFactory = accessTokenFactory,
         _logger = logger,
+        _redactor = redactor ?? SecretRedactor(),
         _logMessageContent = logMessageContent,
         _pollAbort = AbortController() {
     _running = false;
@@ -71,8 +76,9 @@ class LongPollingTransport implements ITransport {
     // Make initial long polling request
     // Server uses first long polling request to finish initializing connection and it returns without data
     final pollUrl = "$_url&_=${DateTime.now()}";
+    // A closure, so the url is redacted only when finest is logged.
     _logger?.finest(
-        "(LongPolling transport) polling: ${_redactor.redact(pollUrl)}");
+        () => "(LongPolling transport) polling: ${_redactor.redact(pollUrl)}");
     final response = await _httpClient.get(pollUrl, options: pollOptions);
     if (response.statusCode != 200) {
       _logger?.severe(
@@ -97,7 +103,8 @@ class LongPollingTransport implements ITransport {
 
         try {
           final pollUrl = "$url&_=${DateTime.now()}";
-          _logger?.finest(
+          // Every poll: build and redact the text only when finest is logged.
+          _logger?.finest(() =>
               "(LongPolling transport) polling: ${_redactor.redact(pollUrl)}");
           final response = await _httpClient.get(pollUrl, options: pollOptions);
 
@@ -130,7 +137,7 @@ class LongPollingTransport implements ITransport {
         } catch (e) {
           if (!_running) {
             // Log but disregard errors that occur after stopping
-            _logger?.finest(
+            _logger?.finest(() =>
                 "(LongPolling transport) Poll errored after shutdown: ${_redactor.redact(e)}");
           } else {
             if (e is TimeoutError) {
@@ -178,7 +185,7 @@ class LongPollingTransport implements ITransport {
       await _receiving;
 
       // Send DELETE to clean up long polling on the server
-      _logger?.finest(
+      _logger?.finest(() =>
           "(LongPolling transport) sending DELETE request to ${_redactor.redact(_url)}.");
 
       final deleteOptions = SignalRHttpRequest();

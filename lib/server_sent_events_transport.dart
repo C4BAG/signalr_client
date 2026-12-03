@@ -15,7 +15,7 @@ class ServerSentEventsTransport implements ITransport {
   final AccessTokenFactory? _accessTokenFactory;
 
   final Logger? _logger;
-  final SecretRedactor _redactor = SecretRedactor();
+  final SecretRedactor _redactor;
   final bool _logMessageContent;
   SseChannel? _sseClient;
   String? _url;
@@ -26,14 +26,19 @@ class ServerSentEventsTransport implements ITransport {
   @override
   OnReceive? onReceive;
 
+  /// [redactor] hides token values in the log output and error text. Pass
+  /// the one of the connection to share its known token values; by default the
+  /// transport has its own.
   ServerSentEventsTransport(
       SignalRHttpClient httpClient,
       AccessTokenFactory? accessTokenFactory,
       Logger? logger,
-      bool logMessageContent)
+      bool logMessageContent,
+      {SecretRedactor? redactor})
       : _httpClient = httpClient,
         _accessTokenFactory = accessTokenFactory,
         _logger = logger,
+        _redactor = redactor ?? SecretRedactor(),
         _logMessageContent = logMessageContent;
 
   // Methods

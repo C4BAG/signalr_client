@@ -195,7 +195,7 @@ class TransportSendQueue {
   }
 }
 
-class HttpConnection implements IConnection {
+class HttpConnection implements IConnection, HasSecretRedactor {
   // Properties
   static final maxRedirects = 100;
 
@@ -207,6 +207,12 @@ class HttpConnection implements IConnection {
   final Logger? _logger;
   final SecretRedactor _redactor = SecretRedactor();
   late HttpConnectionOptions _options;
+
+  /// The redactor of this connection. Its transports and the HubConnection
+  /// on top of it use the same one, so every token value one of them sees is
+  /// hidden in the log output and error text of all of them.
+  @override
+  SecretRedactor get secretRedactor => _redactor;
   ITransport? _transport;
   Future<void>? _startInternalPromise;
   Future<void>? _stopPromise;
@@ -354,7 +360,16 @@ class HttpConnection implements IConnection {
     // Store the original base url and the access token factory since they may change
     // as part of negotiating
     var url = baseUrl;
-    _accessTokenFactory = _options.accessTokenFactory;
+    // Every token the factory hands out is remembered by the connection's
+    // redactor, also those fetched later for a send or a poll.
+    final tokenFactory = _options.accessTokenFactory;
+    _accessTokenFactory = tokenFactory == null
+        ? null
+        : () async {
+            final token = await tokenFactory();
+            _redactor.remember(token);
+            return token;
+          };
 
     try {
       if (_options.skipNegotiation) {
@@ -565,13 +580,16 @@ class HttpConnection implements IConnection {
     switch (transport) {
       case HttpTransportType.WebSockets:
         return WebSocketTransport(
-            _accessTokenFactory, _logger, _options.logMessageContent);
+            _accessTokenFactory, _logger, _options.logMessageContent,
+            redactor: _redactor);
       case HttpTransportType.ServerSentEvents:
         return new ServerSentEventsTransport(_httpClient, _accessTokenFactory,
-            _logger, _options.logMessageContent);
+            _logger, _options.logMessageContent,
+            redactor: _redactor);
       case HttpTransportType.LongPolling:
         return LongPollingTransport(_httpClient, _accessTokenFactory, _logger,
-            _options.logMessageContent);
+            _options.logMessageContent,
+            redactor: _redactor);
       default:
         throw new GeneralError("Unknown transport: $transport.");
     }

@@ -13,7 +13,7 @@ class WebSocketTransport implements ITransport {
   // Properties
 
   Logger? _logger;
-  final SecretRedactor _redactor = SecretRedactor();
+  final SecretRedactor _redactor;
   AccessTokenFactory? _accessTokenFactory;
   bool _logMessageContent;
   WebSocketChannel? _webSocket;
@@ -26,10 +26,15 @@ class WebSocketTransport implements ITransport {
   OnReceive? onReceive;
 
   // Methods
+  /// [redactor] hides token values in the log output and error text. Pass
+  /// the one of the connection to share its known token values; by default the
+  /// transport has its own.
   WebSocketTransport(AccessTokenFactory? accessTokenFactory, Logger? logger,
-      bool logMessageContent)
+      bool logMessageContent,
+      {SecretRedactor? redactor})
       : this._accessTokenFactory = accessTokenFactory,
         this._logger = logger,
+        this._redactor = redactor ?? SecretRedactor(),
         this._logMessageContent = logMessageContent;
 
   @override

@@ -68,6 +68,10 @@ class HubConnection {
   Object? _cachedPingMessage;
   final IConnection _connection;
   final Logger? _logger;
+  // The redactor of the connection when it shares one (HttpConnection does),
+  // so the token values it knows are hidden here as well. Otherwise a new one
+  // that knows no values and redacts by pattern only.
+  final SecretRedactor _redactor;
   final IRetryPolicy _reconnectPolicy;
   final IHubProtocol _protocol;
   final HandshakeProtocol _handshakeProtocol;
@@ -161,6 +165,9 @@ class HubConnection {
       {IRetryPolicy? reconnectPolicy})
       : _connection = connection,
         _logger = logger,
+        _redactor = connection is HasSecretRedactor
+            ? (connection as HasSecretRedactor).secretRedactor
+            : SecretRedactor(),
         _protocol = protocol,
         _reconnectPolicy = reconnectPolicy ?? DefaultRetryPolicy(),
         _handshakeProtocol = HandshakeProtocol() {
@@ -212,7 +219,7 @@ class HubConnection {
     } catch (e) {
       _connectionState = HubConnectionState.Disconnected;
       _logger?.finer(
-          "HubConnection failed to start successfully because of error '${redactSecrets(e)}'.");
+          "HubConnection failed to start successfully because of error '${_redactor.redact(e)}'.");
       return Future.error(e);
     }
   }
@@ -263,7 +270,7 @@ class HubConnection {
       }
     } catch (e) {
       _logger?.finer(
-          "Hub handshake failed with error '${redactSecrets(e)}' during start(). Stopping HubConnection.");
+          "Hub handshake failed with error '${_redactor.redact(e)}' during start(). Stopping HubConnection.");
 
       _cleanupTimeout();
       _cleanupPingTimer();
@@ -297,13 +304,13 @@ class HubConnection {
   Future<void>? _stopInternal({Exception? error}) async {
     if (_connectionState == HubConnectionState.Disconnected) {
       _logger?.finer(
-          "Call to HubConnection.stop(${redactSecrets(error)}) ignored because it is already in the disconnected state.");
+          "Call to HubConnection.stop(${_redactor.redact(error)}) ignored because it is already in the disconnected state.");
       return Future.value();
     }
 
     if (_connectionState == HubConnectionState.Disconnecting) {
       _logger?.finer(
-          "Call to HttpConnection.stop(${redactSecrets(error)}) ignored because the connection is already in the disconnecting state.");
+          "Call to HttpConnection.stop(${_redactor.redact(error)}) ignored because the connection is already in the disconnecting state.");
       return _stopPromise;
     }
 
@@ -627,7 +634,7 @@ class HubConnection {
       handshakeResult = _handshakeProtocol.parseHandshakeResponse(data);
     } catch (e) {
       final message =
-          "Error parsing handshake response: '${redactSecrets(e)}'.";
+          "Error parsing handshake response: '${_redactor.redact(e)}'.";
       _logger?.severe(message);
 
       final error = GeneralError(message);
@@ -718,7 +725,7 @@ class HubConnection {
 
   void _connectionClosed({Exception? error}) {
     _logger?.finer(
-        "HubConnection.connectionClosed(${redactSecrets(error)}) called while in state $_connectionState.");
+        "HubConnection.connectionClosed(${_redactor.redact(error)}) called while in state $_connectionState.");
 
     // Triggering this.handshakeRejecter is insufficient because it could already be resolved without the continuation having run yet.
     _stopDuringStartError = _stopDuringStartError ??
@@ -763,7 +770,7 @@ class HubConnection {
         _closedCallbacks.forEach((c) => c(error: error)); // removed "this"
       } catch (e) {
         _logger?.severe(
-            "An onclose callback called with error '${redactSecrets(error)}' threw error '${redactSecrets(e)}'.");
+            "An onclose callback called with error '${_redactor.redact(error)}' threw error '${_redactor.redact(e)}'.");
       }
     }
   }
@@ -789,7 +796,7 @@ class HubConnection {
 
     if (error != null) {
       _logger?.info(
-          "Connection reconnecting because of error '${redactSecrets(error)}'.");
+          "Connection reconnecting because of error '${_redactor.redact(error)}'.");
     } else {
       _logger?.info("Connection reconnecting.");
     }
@@ -798,7 +805,7 @@ class HubConnection {
       _reconnectingCallbacks.forEach((c) => c(error: error));
     } catch (e) {
       _logger?.severe(
-          "An onreconnecting callback called with error '${redactSecrets(error)}' threw error '${redactSecrets(e)}'.");
+          "An onreconnecting callback called with error '${_redactor.redact(error)}' threw error '${_redactor.redact(e)}'.");
     }
 
     // Exit early if an onreconnecting callback called connection.stop().
@@ -831,13 +838,13 @@ class HubConnection {
               .forEach((c) => c(connectionId: _connection.connectionId));
         } catch (e) {
           _logger?.severe(
-              "An onreconnected callback called with connectionId '${_connection.connectionId}; threw error '${redactSecrets(e)}'.");
+              "An onreconnected callback called with connectionId '${_connection.connectionId}; threw error '${_redactor.redact(e)}'.");
         }
 
         return;
       } catch (e) {
         _logger?.info(
-            "Reconnect attempt failed because of error '${redactSecrets(e)}'.");
+            "Reconnect attempt failed because of error '${_redactor.redact(e)}'.");
 
         if (_connectionState != HubConnectionState.Reconnecting) {
           _logger?.finer(
@@ -845,7 +852,7 @@ class HubConnection {
           return;
         }
 
-        retryError = Exception(redactSecrets(e));
+        retryError = Exception(_redactor.redact(e));
         nextRetryDelay = _getNextRetryDelay(
             previousReconnectAttempts++,
             DateTime.now().difference(reconnectStartTime).inMilliseconds,
@@ -866,7 +873,7 @@ class HubConnection {
           RetryContext(elapsedMilliseconds, previousRetryCount, retryReason));
     } catch (e) {
       _logger?.severe(
-          "IRetryPolicy.nextRetryDelayInMilliseconds($previousRetryCount, $elapsedMilliseconds) threw error '${redactSecrets(e)}'.");
+          "IRetryPolicy.nextRetryDelayInMilliseconds($previousRetryCount, $elapsedMilliseconds) threw error '${_redactor.redact(e)}'.");
       return null;
     }
   }
