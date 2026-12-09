@@ -5,6 +5,7 @@ import 'package:sse_channel/sse_channel.dart';
 
 import 'errors.dart';
 import 'itransport.dart';
+import 'log_redaction.dart';
 import 'signalr_http_client.dart';
 import 'utils.dart';
 
@@ -14,6 +15,7 @@ class ServerSentEventsTransport implements ITransport {
   final AccessTokenFactory? _accessTokenFactory;
 
   final Logger? _logger;
+  final SecretRedactor _redactor;
   final bool _logMessageContent;
   SseChannel? _sseClient;
   String? _url;
@@ -24,14 +26,19 @@ class ServerSentEventsTransport implements ITransport {
   @override
   OnReceive? onReceive;
 
+  /// [redactor] hides token values in the log output and error text. Pass
+  /// the one of the connection to share its known token values; by default the
+  /// transport has its own.
   ServerSentEventsTransport(
       SignalRHttpClient httpClient,
       AccessTokenFactory? accessTokenFactory,
       Logger? logger,
-      bool logMessageContent)
+      bool logMessageContent,
+      {SecretRedactor? redactor})
       : _httpClient = httpClient,
         _accessTokenFactory = accessTokenFactory,
         _logger = logger,
+        _redactor = redactor ?? SecretRedactor(),
         _logMessageContent = logMessageContent;
 
   // Methods
@@ -45,6 +52,7 @@ class ServerSentEventsTransport implements ITransport {
 
     if (_accessTokenFactory != null) {
       final token = await _accessTokenFactory!();
+      _redactor.remember(token);
       if (!isStringEmpty(token)) {
         final encodedToken = Uri.encodeComponent(token);
         url = url! +
@@ -62,7 +70,7 @@ class ServerSentEventsTransport implements ITransport {
     SseChannel client;
     try {
       client = SseChannel.connect(Uri.parse(url!));
-      _logger?.finer('(SSE transport) connected to $url');
+      _logger?.finer('(SSE transport) connected to ${_redactor.redact(url)}');
       opened = true;
       _sseClient = client;
     } catch (e) {
@@ -81,7 +89,8 @@ class ServerSentEventsTransport implements ITransport {
         }
       }
     }, onError: (e) {
-      _logger?.severe('(SSE transport) error when listening to stream: $e');
+      _logger?.severe(
+          '(SSE transport) error when listening to stream: ${_redactor.redact(e)}');
       if (opened) {
         _close(error: e);
       }
@@ -118,7 +127,8 @@ class ServerSentEventsTransport implements ITransport {
       if (onClose != null) {
         Exception ex = (error is Exception)
             ? error
-            : new GeneralError(error?.toString() ?? 'error');
+            : new GeneralError(
+                error == null ? 'error' : _redactor.redact(error));
 
         onClose?.call(error: ex);
       }
